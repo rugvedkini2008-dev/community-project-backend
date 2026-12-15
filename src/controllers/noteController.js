@@ -12,9 +12,16 @@ import {
   handleWriteError,
 } from "../utils/controller-helpers.js";
 import Note from "../models/Note.js";
+import Department from "../models/Department.js";
 import Subject from "../models/Subject.js";
 import Category from "../models/Category.js";
 import Semester from "../models/Semester.js";
+import {
+  DEPARTMENT_OPTIONS,
+  SEMESTER_OPTIONS,
+  SUBJECT_OPTIONS,
+  CATEGORY_NAMES,
+} from "../constant.js";
 import Download from "../models/Download.js";
 import Bookmark from "../models/Bookmark.js";
 import Comment from "../models/Comment.js";
@@ -22,11 +29,7 @@ import {
   uploadBufferToCloudinary,
   deleteFromCloudinary,
 } from "../services/cloudinary.service.js";
-import {
-  notifyNoteApproved,
-  notifyNoteRejected,
-  notifyNewNote,
-} from "../services/notification.service.js";
+import { notifyNewNote } from "../services/notification.service.js";
 
 const PUBLIC_NOTE_FIELDS = "-fileUrl -cloudinaryPublicId -resourceType";
 
@@ -75,9 +78,93 @@ const assertReferencesExist = async ({ subjectId, categoryId, semesterId }) => {
   return subjectId !== undefined ? results[0] : null;
 };
 
+const findOrCreateByEnum = async ({ department, semester, subject, category }) => {
+  const deptOption =
+    DEPARTMENT_OPTIONS.find((d) => d.name === department) || DEPARTMENT_OPTIONS[0];
+  if (department && !DEPARTMENT_OPTIONS.some((d) => d.name === department)) {
+    throw new ApiError(400, "Invalid department selected");
+  }
+
+  const semOption =
+    SEMESTER_OPTIONS.find((s) => s.name === semester) || SEMESTER_OPTIONS[0];
+  if (semester && !SEMESTER_OPTIONS.some((s) => s.name === semester)) {
+    throw new ApiError(400, "Invalid semester selected");
+  }
+
+  const subOption = SUBJECT_OPTIONS.find((s) => s.name === subject);
+  if (!subOption) {
+    throw new ApiError(400, "Invalid subject selected");
+  }
+
+  if (category && !CATEGORY_NAMES.includes(category)) {
+    throw new ApiError(400, "Invalid category selected");
+  }
+
+  let deptDoc = await Department.findOne({
+    $or: [{ departmentCode: deptOption.code }, { departmentName: deptOption.name }],
+  });
+  if (!deptDoc) {
+    deptDoc = await Department.create({
+      departmentName: deptOption.name,
+      departmentCode: deptOption.code,
+    });
+  }
+
+  let semDoc = await Semester.findOne({
+    departmentId: deptDoc._id,
+    semesterNumber: semOption.number,
+  });
+  if (!semDoc) {
+    semDoc = await Semester.create({
+      departmentId: deptDoc._id,
+      semesterNumber: semOption.number,
+      semesterName: semOption.name,
+    });
+  }
+
+  let subDoc = await Subject.findOne({
+    $or: [{ subjectCode: subOption.code }, { subjectName: subOption.name }],
+  });
+  if (!subDoc) {
+    subDoc = await Subject.create({
+      subjectName: subOption.name,
+      subjectCode: subOption.code,
+      departmentId: deptDoc._id,
+      semesterId: semDoc._id,
+    });
+  }
+
+  let catDoc = null;
+  if (category) {
+    catDoc = await Category.findOne({ categoryName: category }).collation({
+      locale: "en",
+      strength: 2,
+    });
+    if (!catDoc) {
+      catDoc = await Category.create({ categoryName: category });
+    }
+  }
+
+  return {
+    subjectId: subDoc._id,
+    semesterId: semDoc._id,
+    categoryId: catDoc?._id,
+  };
+};
+
 // POST /api/v1/notes (multipart/form-data with field "file")
 const uploadNote = asyncHandler(async (req, res) => {
-  const { title, description, subjectId, categoryId, semesterId } = req.body ?? {};
+  const {
+    title,
+    description,
+    subjectId,
+    categoryId,
+    semesterId,
+    department,
+    semester,
+    subject,
+    category,
+  } = req.body ?? {};
 
   const cleanTitle = requireString(title, "Title");
   const cleanDescription = optionalString(description, "Description") ?? "";
@@ -86,7 +173,30 @@ const uploadNote = asyncHandler(async (req, res) => {
     throw new ApiError(400, "Note file is required");
   }
 
-  const subject = await assertReferencesExist({ subjectId, categoryId, semesterId });
+  let resolvedSubjectId = subjectId;
+  let resolvedSemesterId = semesterId;
+  let resolvedCategoryId = categoryId;
+  let subjectDoc = null;
+
+  if (resolvedSubjectId) {
+    subjectDoc = await assertReferencesExist({
+      subjectId: resolvedSubjectId,
+      categoryId: resolvedCategoryId,
+      semesterId: resolvedSemesterId,
+    });
+  } else if (subject) {
+    const resolved = await findOrCreateByEnum({
+      department: optionalString(department, "Department"),
+      semester: optionalString(semester, "Semester"),
+      subject: requireString(subject, "Subject"),
+      category: optionalString(category, "Category"),
+    });
+    resolvedSubjectId = resolved.subjectId;
+    resolvedSemesterId = resolved.semesterId;
+    resolvedCategoryId = resolved.categoryId;
+  } else {
+    throw new ApiError(400, "Subject is required");
+  }
 
   const fileExt = path.extname(req.file.originalname || "").replace(".", "").toLowerCase();
   const uploaded = await uploadBufferToCloudinary(req.file.buffer, {
@@ -105,11 +215,10 @@ const uploadNote = asyncHandler(async (req, res) => {
       resourceType: uploaded.resourceType,
       fileType: fileExt || undefined,
       fileSize: uploaded.bytes ?? req.file.size,
-      subjectId,
-      categoryId: categoryId || undefined,
-      semesterId: semesterId || subject?.semesterId || undefined,
+      subjectId: resolvedSubjectId,
+      categoryId: resolvedCategoryId || undefined,
+      semesterId: resolvedSemesterId || subjectDoc?.semesterId || undefined,
       uploadedBy: req.user._id,
-      status: isAdminUser(req.user) ? "approved" : "pending",
     });
   } catch (error) {
     // Avoid orphaned cloud files when DB save fails.
@@ -118,6 +227,7 @@ const uploadNote = asyncHandler(async (req, res) => {
   }
 
   await note.populate(NOTE_POPULATE);
+  await notifyNewNote(note);
   const responseNote = note.toObject();
   delete responseNote.cloudinaryPublicId;
   delete responseNote.resourceType;
@@ -127,9 +237,9 @@ const uploadNote = asyncHandler(async (req, res) => {
     .json(new ApiResponse(201, responseNote, "Note uploaded successfully"));
 });
 
-// GET /api/v1/notes?page=&limit=&subjectId=&categoryId=&semesterId=&search=&sort=newest|popular&status=
+// GET /api/v1/notes?page=&limit=&subjectId=&categoryId=&semesterId=&search=&sort=newest|popular
 const getAllNotes = asyncHandler(async (req, res) => {
-  const { subjectId, categoryId, semesterId, search, sort, status } = req.query;
+  const { subjectId, categoryId, semesterId, search, sort } = req.query;
   const { page, limit, skip } = getPagination(req.query);
 
   const filter = buildSearchFilter(search, ["title", "description", "fileName"]);
@@ -145,17 +255,6 @@ const getAllNotes = asyncHandler(async (req, res) => {
   if (semesterId) {
     validateObjectId(semesterId, "semester ID");
     filter.semesterId = semesterId;
-  }
-
-  if (isAdminUser(req.user) && status) {
-    if (status !== "all") {
-      if (!["pending", "approved", "rejected"].includes(status)) {
-        throw new ApiError(400, "Invalid status filter");
-      }
-      filter.status = status;
-    }
-  } else {
-    filter.status = "approved";
   }
 
   const sortOrder = sort === "popular" ? { downloadCount: -1, createdAt: -1 } : { createdAt: -1 };
@@ -180,17 +279,10 @@ const getAllNotes = asyncHandler(async (req, res) => {
   );
 });
 
-// GET /api/v1/notes/my?page=&limit=&status=
+// GET /api/v1/notes/my?page=&limit=
 const getMyNotes = asyncHandler(async (req, res) => {
   const { page, limit, skip } = getPagination(req.query);
   const filter = { uploadedBy: req.user._id };
-
-  if (req.query.status) {
-    if (!["pending", "approved", "rejected"].includes(req.query.status)) {
-      throw new ApiError(400, "Invalid status filter");
-    }
-    filter.status = req.query.status;
-  }
 
   const [notes, total] = await Promise.all([
     Note.find(filter)
@@ -226,10 +318,6 @@ const getNoteById = asyncHandler(async (req, res) => {
     throw new ApiError(404, "Note not found");
   }
 
-  if (note.status !== "approved" && !isAdminUser(req.user) && !isOwner(note, req.user)) {
-    throw new ApiError(403, "This note is not available");
-  }
-
   return res
     .status(200)
     .json(new ApiResponse(200, note, "Note fetched successfully"));
@@ -240,10 +328,28 @@ const updateNote = asyncHandler(async (req, res) => {
   const { id } = req.params;
   validateObjectId(id, "note ID");
 
-  const { title, description, subjectId, categoryId, semesterId } = req.body ?? {};
-  const hasMetadata = [title, description, subjectId, categoryId, semesterId].some(
-    (v) => v !== undefined
-  );
+  const {
+    title,
+    description,
+    subjectId,
+    categoryId,
+    semesterId,
+    department,
+    semester,
+    subject,
+    category,
+  } = req.body ?? {};
+  const hasMetadata = [
+    title,
+    description,
+    subjectId,
+    categoryId,
+    semesterId,
+    department,
+    semester,
+    subject,
+    category,
+  ].some((v) => v !== undefined);
 
   if (!hasMetadata && !req.file) {
     throw new ApiError(400, "Provide at least one field or file to update");
@@ -258,7 +364,21 @@ const updateNote = asyncHandler(async (req, res) => {
     throw new ApiError(403, "You are not allowed to update this note");
   }
 
-  await assertReferencesExist({ subjectId, categoryId, semesterId });
+  if (subjectId || categoryId || semesterId) {
+    await assertReferencesExist({ subjectId, categoryId, semesterId });
+  }
+
+  if (subject) {
+    const resolved = await findOrCreateByEnum({
+      department: optionalString(department, "Department"),
+      semester: optionalString(semester, "Semester"),
+      subject: requireString(subject, "Subject"),
+      category: optionalString(category, "Category"),
+    });
+    note.subjectId = resolved.subjectId;
+    if (resolved.semesterId) note.semesterId = resolved.semesterId;
+    if (resolved.categoryId) note.categoryId = resolved.categoryId;
+  }
 
   if (title !== undefined) note.title = requireString(title, "Title");
   if (description !== undefined) {
@@ -341,43 +461,6 @@ const deleteNote = asyncHandler(async (req, res) => {
     .json(new ApiResponse(200, null, "Note deleted successfully"));
 });
 
-// PATCH /api/v1/notes/:id/status (admin only) body: { status: "approved"|"rejected", reason? }
-const updateNoteStatus = asyncHandler(async (req, res) => {
-  const { id } = req.params;
-  validateObjectId(id, "note ID");
-
-  const { status, reason } = req.body ?? {};
-  if (!["approved", "rejected"].includes(status)) {
-    throw new ApiError(400, "Status must be either 'approved' or 'rejected'");
-  }
-
-  const note = await Note.findById(id);
-  if (!note) {
-    throw new ApiError(404, "Note not found");
-  }
-
-  const previousStatus = note.status;
-  note.status = status;
-  await note.save();
-
-  if (previousStatus !== status) {
-    if (status === "approved") {
-      await Promise.all([notifyNoteApproved(note), notifyNewNote(note)]);
-    } else if (status === "rejected") {
-      await notifyNoteRejected(note, optionalString(reason, "Reason"));
-    }
-  }
-
-  await note.populate(NOTE_POPULATE);
-  const responseNote = note.toObject();
-  delete responseNote.cloudinaryPublicId;
-  delete responseNote.resourceType;
-
-  return res
-    .status(200)
-    .json(new ApiResponse(200, responseNote, `Note ${status} successfully`));
-});
-
 export {
   uploadNote,
   getAllNotes,
@@ -385,5 +468,4 @@ export {
   getNoteById,
   updateNote,
   deleteNote,
-  updateNoteStatus,
 };

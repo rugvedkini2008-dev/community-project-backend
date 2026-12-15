@@ -8,9 +8,10 @@ import {
 } from "../utils/controller-helpers.js";
 import Download from "../models/Download.js";
 import Note from "../models/Note.js";
+import { getSignedDownloadUrl } from "../services/cloudinary.service.js";
 
 const NOTE_FIELDS =
-  "title description fileName fileType fileSize downloadCount status subjectId categoryId";
+  "title description fileName fileType fileSize downloadCount subjectId categoryId";
 
 const getSortOrder = (query) => (query.order === "asc" ? 1 : -1);
 
@@ -22,13 +23,10 @@ const downloadNote = asyncHandler(async (req, res) => {
   validateObjectId(noteId, "note ID");
 
   const note = await Note.findById(noteId).select(
-    "title fileName fileUrl fileType status"
+    "title fileName fileUrl fileType"
   );
   if (!note) {
     throw new ApiError(404, "Note not found");
-  }
-  if (note.status !== "approved") {
-    throw new ApiError(403, "This note is not available for download");
   }
   if (!note.fileUrl) {
     throw new ApiError(404, "File not found for this note");
@@ -61,6 +59,67 @@ const downloadNote = asyncHandler(async (req, res) => {
       "Download recorded successfully"
     )
   );
+});
+
+const MIME_BY_EXT = {
+  pdf: "application/pdf",
+  doc: "application/msword",
+  docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  ppt: "application/vnd.ms-powerpoint",
+  pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+};
+
+// GET /downloads/note/:noteId/file?inline=true
+const streamNoteFile = asyncHandler(async (req, res) => {
+  const { noteId } = req.params;
+  validateObjectId(noteId, "note ID");
+
+  const note = await Note.findById(noteId)
+    .select("fileName fileUrl fileType +cloudinaryPublicId +resourceType")
+    .lean();
+  if (!note) {
+    throw new ApiError(404, "Note not found");
+  }
+  if (!note.fileUrl && !note.cloudinaryPublicId) {
+    throw new ApiError(404, "Note file URL is unavailable");
+  }
+
+  let upstream = note.fileUrl ? await fetch(note.fileUrl) : null;
+  if ((!upstream || !upstream.ok) && note.cloudinaryPublicId) {
+    const signedUrl = getSignedDownloadUrl({
+      publicId: note.cloudinaryPublicId,
+      resourceType: note.resourceType || "raw",
+      format: note.fileType || "",
+    });
+    if (signedUrl) {
+      upstream = await fetch(signedUrl);
+    }
+  }
+
+  if (!upstream || !upstream.ok) {
+    throw new ApiError(
+      502,
+      `Cloud storage returned ${upstream?.status || "error"} when fetching file`
+    );
+  }
+
+  const arrayBuffer = await upstream.arrayBuffer();
+  const buffer = Buffer.from(arrayBuffer);
+
+  const ext = String(note.fileType || "").toLowerCase();
+  const contentType =
+    MIME_BY_EXT[ext] ||
+    upstream.headers.get("content-type") ||
+    "application/octet-stream";
+
+  const safeName = (note.fileName || `note.${ext || "pdf"}`).replace(/["\r\n]/g, "");
+  const disposition = req.query.inline === "true" ? "inline" : "attachment";
+
+  res.setHeader("Content-Type", contentType);
+  res.setHeader("Content-Disposition", `${disposition}; filename="${safeName}"`);
+  res.setHeader("Content-Length", buffer.length);
+
+  return res.status(200).send(buffer);
 });
 
 // GET /downloads/me?page=&limit=&order=asc|desc
@@ -98,7 +157,7 @@ const getNoteDownloadHistory = asyncHandler(async (req, res) => {
   const { noteId } = req.params;
   validateObjectId(noteId, "note ID");
 
-  const note = await Note.findById(noteId).select("title downloadCount status");
+  const note = await Note.findById(noteId).select("title downloadCount");
   if (!note) {
     throw new ApiError(404, "Note not found");
   }
@@ -137,7 +196,7 @@ const getTotalDownloads = asyncHandler(async (req, res) => {
     Download.countDocuments({ downloadedAt: { $gte: daysAgo(7) } }),
     Download.countDocuments({ downloadedAt: { $gte: daysAgo(30) } }),
     Download.aggregate([{ $group: { _id: "$userId" } }, { $count: "count" }]),
-    Note.find({ status: "approved", downloadCount: { $gt: 0 } })
+    Note.find({ downloadCount: { $gt: 0 } })
       .select("title downloadCount")
       .sort({ downloadCount: -1 })
       .limit(5),
@@ -160,6 +219,7 @@ const getTotalDownloads = asyncHandler(async (req, res) => {
 
 export {
   downloadNote,
+  streamNoteFile,
   getMyDownloads,
   getNoteDownloadHistory,
   getTotalDownloads,

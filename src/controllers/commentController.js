@@ -25,14 +25,10 @@ const parseCommentText = (value) => {
   return text;
 };
 
-// Comments are only allowed on (and visible for) approved notes.
-const assertNoteIsApproved = async (noteId) => {
-  const note = await Note.findById(noteId).select("status").lean();
+const assertNoteExists = async (noteId) => {
+  const note = await Note.findById(noteId).select("_id").lean();
   if (!note) {
     throw new ApiError(404, "Note not found");
-  }
-  if (note.status !== "approved") {
-    throw new ApiError(403, "Comments are only available on approved notes");
   }
 };
 
@@ -42,7 +38,7 @@ const addComment = asyncHandler(async (req, res) => {
   validateObjectId(noteId, "note ID");
   const commentText = parseCommentText(req.body?.commentText);
 
-  await assertNoteIsApproved(noteId);
+  await assertNoteExists(noteId);
 
   let comment;
   try {
@@ -67,7 +63,7 @@ const getNoteComments = asyncHandler(async (req, res) => {
   const { noteId } = req.params;
   validateObjectId(noteId, "note ID");
 
-  await assertNoteIsApproved(noteId);
+  await assertNoteExists(noteId);
 
   const { page, limit, skip } = getPagination(req.query);
   const filter = { noteId };

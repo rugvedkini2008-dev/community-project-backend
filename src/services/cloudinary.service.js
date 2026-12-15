@@ -71,4 +71,20 @@ const deleteFromCloudinary = async (publicId, resourceType = "raw") => {
   }
 };
 
-export { uploadBufferToCloudinary, deleteFromCloudinary };
+const getSignedDownloadUrl = ({
+  publicId,
+  resourceType = "raw",
+  format = "",
+}) => {
+  if (!publicId) return null;
+  ensureCloudinaryConfigured();
+
+  const resolvedFormat = resourceType === "raw" ? "" : format;
+  return cloudinary.utils.private_download_url(publicId, resolvedFormat, {
+    resource_type: resourceType,
+    type: "upload",
+    expires_at: Math.floor(Date.now() / 1000) + 300,
+  });
+};
+
+export { uploadBufferToCloudinary, deleteFromCloudinary, getSignedDownloadUrl };

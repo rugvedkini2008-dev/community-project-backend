@@ -1,10 +1,15 @@
 import mongoose from "mongoose";
+import { CATEGORY_NAMES } from "../constant.js";
 
 const categorySchema = new mongoose.Schema(
   {
     categoryName: {
       type: String,
       required: [true, "Category name is required"],
+      enum: {
+        values: CATEGORY_NAMES,
+        message: "Invalid category name",
+      },
       trim: true,
       maxlength: [100, "Category name cannot exceed 100 characters"],
     },

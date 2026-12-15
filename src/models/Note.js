@@ -77,22 +77,13 @@ const noteSchema = new mongoose.Schema(
       default: 0,
       min: [0, "Download count cannot be negative"],
     },
-    status: {
-      type: String,
-      enum: {
-        values: ["pending", "approved", "rejected"],
-        message: "Status must be pending, approved or rejected",
-      },
-      default: "pending",
-      index: true,
-    },
   },
   { timestamps: true }
 );
 
-noteSchema.index({ status: 1, downloadCount: -1 });
-noteSchema.index({ subjectId: 1, status: 1 });
-noteSchema.index({ status: 1, createdAt: -1 });
+noteSchema.index({ downloadCount: -1 });
+noteSchema.index({ subjectId: 1 });
+noteSchema.index({ createdAt: -1 });
 
 const Note = mongoose.model("Note", noteSchema);
 

@@ -9,7 +9,6 @@ import {
   getNoteById,
   updateNote,
   deleteNote,
-  updateNoteStatus,
 } from "../controllers/noteController.js";
 
 const router = Router();
@@ -23,8 +22,5 @@ router.post("/", uploadNoteFile, uploadNote);
 router.get("/:id", getNoteById);
 router.patch("/:id", uploadNoteFile, updateNote);
 router.delete("/:id", deleteNote);
-
-// Admin only
-router.patch("/:id/status", verifyAdmin, updateNoteStatus);
 
 export default router;

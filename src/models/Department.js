@@ -1,10 +1,15 @@
 import mongoose from "mongoose";
+import { DEPARTMENT_NAMES } from "../constant.js";
 
 const departmentSchema = new mongoose.Schema(
   {
     departmentName: {
       type: String,
       required: [true, "Department name is required"],
+      enum: {
+        values: DEPARTMENT_NAMES,
+        message: "Invalid department name",
+      },
       trim: true,
       maxlength: [100, "Department name cannot exceed 100 characters"],
     },

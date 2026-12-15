@@ -1,10 +1,15 @@
 import mongoose from "mongoose";
+import { SUBJECT_NAMES } from "../constant.js";
 
 const subjectSchema = new mongoose.Schema(
   {
     subjectName: {
       type: String,
       required: [true, "Subject name is required"],
+      enum: {
+        values: SUBJECT_NAMES,
+        message: "Invalid subject name",
+      },
       trim: true,
       maxlength: [150, "Subject name cannot exceed 150 characters"],
     },

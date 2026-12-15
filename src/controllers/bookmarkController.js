@@ -12,19 +12,16 @@ import Note from "../models/Note.js";
 
 // fileUrl is deliberately NOT selected: files are only handed out by downloadNote.
 const NOTE_FIELDS =
-  "title description fileName fileType fileSize downloadCount status subjectId categoryId semesterId";
+  "title description fileName fileType fileSize downloadCount subjectId categoryId semesterId";
 
 // POST /notes/:noteId/bookmark
 const addBookmark = asyncHandler(async (req, res) => {
   const { noteId } = req.params;
   validateObjectId(noteId, "note ID");
 
-  const note = await Note.findById(noteId).select("status").lean();
+  const note = await Note.findById(noteId).select("_id").lean();
   if (!note) {
     throw new ApiError(404, "Note not found");
-  }
-  if (note.status !== "approved") {
-    throw new ApiError(403, "Only approved notes can be bookmarked");
   }
 
   // The unique (userId, noteId) index is the duplicate guard, so no pre-check query is needed.

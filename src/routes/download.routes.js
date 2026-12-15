@@ -4,6 +4,7 @@ import { verifyAdmin } from "../middlewares/admin.middleware.js";
 
 import {
   downloadNote,
+  streamNoteFile,
   getMyDownloads,
   getNoteDownloadHistory,
   getTotalDownloads,
@@ -15,6 +16,7 @@ router.use(verifyJwt);
 
 router.get("/me", getMyDownloads);
 router.post("/note/:noteId", downloadNote);
+router.get("/note/:noteId/file", streamNoteFile);
 
 // Admin only
 router.get("/stats", verifyAdmin, getTotalDownloads);

@@ -1,4 +1,5 @@
 import mongoose from "mongoose";
+import { SEMESTER_NAMES } from "../constant.js";
 
 const semesterSchema = new mongoose.Schema(
   {
@@ -11,6 +12,10 @@ const semesterSchema = new mongoose.Schema(
     semesterName: {
       type: String,
       required: [true, "Semester name is required"],
+      enum: {
+        values: SEMESTER_NAMES,
+        message: "Invalid semester name",
+      },
       trim: true,
       maxlength: [100, "Semester name cannot exceed 100 characters"],
     },
